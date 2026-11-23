@@ -4,6 +4,7 @@ import os
 import re
 import sys
 from pathlib import Path
+from urllib.parse import quote, urlencode, urlparse
 
 import requests
 from dotenv import load_dotenv
@@ -11,9 +12,36 @@ from dotenv import load_dotenv
 ISSUE_KEY = re.compile(r"[A-Z][A-Z0-9_]*-\d+")
 
 
-def do_request(url, *args, timeout=30, **kwargs):
+def _validated_proxy_base_url(base_url):
+    parsed = urlparse(base_url)
+    if parsed.scheme not in {"http", "https"} or parsed.hostname is None:
+        raise ValueError("PROXY_BASE_URL must be an HTTP(S) URL with a host.")
+    if parsed.username or parsed.password or parsed.params or parsed.query or parsed.fragment:
+        raise ValueError("PROXY_BASE_URL must not include credentials, params, query, or fragment.")
+    return f"{parsed.scheme}://{parsed.netloc}{parsed.path.rstrip('/')}", parsed.hostname.lower()
+
+
+def _proxy_url(base_url, *path_segments, query=None):
+    safe_base_url, proxy_host = _validated_proxy_base_url(base_url)
+    safe_path = "/".join(quote(segment, safe="") for segment in path_segments)
+    safe_url = f"{safe_base_url}/{safe_path}"
+    if query:
+        safe_url = f"{safe_url}?{query}"
+    return safe_url, proxy_host
+
+
+def _validate_request_url(url, allowed_host):
+    parsed = urlparse(url)
+    if parsed.scheme not in {"http", "https"} or parsed.hostname is None:
+        raise ValueError("Request URL must be an HTTP(S) URL with a host.")
+    if parsed.hostname.lower() != allowed_host:
+        raise ValueError("Request URL host does not match the configured proxy host.")
+
+
+def do_request(url, *args, allowed_host, timeout=30, **kwargs):
+    _validate_request_url(url, allowed_host)
     print(f"Requesting {url}")
-    response = requests.get(url, *args, timeout=timeout, **kwargs)
+    response = requests.get(url, *args, timeout=timeout, allow_redirects=False, **kwargs)
     if response.status_code != 200:
         message = f"Error with status code: {response.status_code}, Message: {response.text}"
         print(message)
@@ -38,9 +66,11 @@ def _output_dir():
 def fetch_issue(token, jira_host, proxy_base_url, key):
     if not ISSUE_KEY.fullmatch(key):
         raise ValueError(f"Not a Jira issue key: {key!r}")
+    issue_url, proxy_host = _proxy_url(proxy_base_url, "rest", "api", "3", "issue", key)
     issue = do_request(
-        f"{proxy_base_url}/rest/api/3/issue/{key}",
+        issue_url,
         headers=_headers(token, jira_host),
+        allowed_host=proxy_host,
         params={"fields": "*all", "expand": "renderedFields,changelog"},
     )
     (_output_dir() / "jira_issue_response.json").write_text(json.dumps(issue, indent=4))
@@ -52,15 +82,28 @@ def extended_apis(token, jira_host, proxy_base_url):
     headers = _headers(token, jira_host)
     output_dir = _output_dir()
 
-    do_request(f"{proxy_base_url}/rest/api/3/users/search", headers=headers)
+    users_url, proxy_host = _proxy_url(proxy_base_url, "rest", "api", "3", "users", "search")
+    do_request(users_url, headers=headers, allowed_host=proxy_host)
 
-    boards_response = do_request(f"{proxy_base_url}/rest/agile/1.0/board", headers=headers)
+    boards_url, proxy_host = _proxy_url(proxy_base_url, "rest", "agile", "1.0", "board")
+    boards_response = do_request(boards_url, headers=headers, allowed_host=proxy_host)
     (output_dir / "jira_boards_response.json").write_text(json.dumps(boards_response, indent=4))
 
     board_id = boards_response["values"][0]["id"]
+    board_issues_url, proxy_host = _proxy_url(
+        proxy_base_url,
+        "rest",
+        "agile",
+        "1.0",
+        "board",
+        str(board_id),
+        "issue",
+        query=urlencode({"expand": "renderedFields,transitions,changelog"}),
+    )
     issues_response = do_request(
-        f"{proxy_base_url}/rest/agile/1.0/board/{board_id}/issue?expand=renderedFields,transitions,changelog",
+        board_issues_url,
         headers=headers,
+        allowed_host=proxy_host,
     )
     (output_dir / "jira_board_issues_response.json").write_text(json.dumps(issues_response, indent=4))
 

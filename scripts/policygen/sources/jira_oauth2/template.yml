@@ -133,13 +133,14 @@ sources:
           regex_pattern: *jira_secret_regex
       - route: "GET /ex/jira/{cloudId}/rest/agile/1.0/board/{boardId}/sprint"
       - route: "GET /ex/jira/{cloudId}/rest/api/3/users/search"
-      - route: "GET /ex/jira/{cloudId}/rest/api/3/group/bulk"
       - route: "GET /ex/jira/{cloudId}/rest/api/3/project/search"
+      - route: "GET /ex/jira/{cloudId}/rest/api/3/project/{projectKey}/version"
       - route: "GET /ex/jira/{cloudId}/rest/api/3/field"
-      - route: "GET /ex/jira/{cloudId}/rest/api/3/field/{field_id}/context"
-      - route: "GET /ex/jira/{cloudId}/rest/api/3/field/{field_id}/context/{context_id}/option"
       - route: "GET /ex/jira/{cloudId}/rest/api/3/status"
       - route: "GET /ex/jira/{cloudId}/rest/api/3/statuscategory"
+      - route: "GET /ex/jira/{cloudId}/rest/api/3/statuscategory/{id}"
+      - route: "GET /ex/jira/{cloudId}/rest/api/3/issue/{issueIdOrKey}/remotelink"
+      - route: "GET /ex/jira/{cloudId}/rest/api/3/issuetype"
   - host: {{ config.jira_domain }}
     auth: basic_auth:jira
     rules:

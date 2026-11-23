@@ -19,11 +19,14 @@ def test_do_request_returns_json_and_preserves_timeout(monkeypatch):
     def fake_get(url, *args, **kwargs):
         assert url == "https://jira.example.test/api"
         assert kwargs["timeout"] == 5
+        assert kwargs["allow_redirects"] is False
         return response
 
     monkeypatch.setattr(check_jira.requests, "get", fake_get)
 
-    assert check_jira.do_request("https://jira.example.test/api", timeout=5) == {"ok": True}
+    assert check_jira.do_request("https://jira.example.test/api", allowed_host="jira.example.test", timeout=5) == {
+        "ok": True
+    }
 
 
 def test_do_request_raises_for_non_success_response(monkeypatch):
@@ -34,7 +37,7 @@ def test_do_request_raises_for_non_success_response(monkeypatch):
     monkeypatch.setattr(check_jira.requests, "get", lambda *_args, **_kwargs: response)
 
     try:
-        check_jira.do_request("https://jira.example.test/api")
+        check_jira.do_request("https://jira.example.test/api", allowed_host="jira.example.test")
     except requests.HTTPError as error:
         assert "503" in str(error)
         assert error.response is response
@@ -42,12 +45,21 @@ def test_do_request_raises_for_non_success_response(monkeypatch):
         raise AssertionError("Expected requests.HTTPError")
 
 
+def test_do_request_rejects_unexpected_hosts():
+    try:
+        check_jira.do_request("https://metadata.google.internal/api", allowed_host="jira.example.test")
+    except ValueError as error:
+        assert "configured proxy host" in str(error)
+    else:
+        raise AssertionError("Expected ValueError")
+
+
 def test_fetch_issue_requests_only_the_given_issue(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     calls = []
 
     def fake_request(url, **kwargs):
-        calls.append((url, kwargs.get("params")))
+        calls.append((url, kwargs.get("params"), kwargs.get("allowed_host")))
         return {"key": "ABC-123"}
 
     monkeypatch.setattr(check_jira, "do_request", fake_request)
@@ -55,7 +67,11 @@ def test_fetch_issue_requests_only_the_given_issue(monkeypatch, tmp_path):
     check_jira.fetch_issue("token", "jira.example.test", "http://proxy.test", "ABC-123")
 
     assert calls == [
-        ("http://proxy.test/rest/api/3/issue/ABC-123", {"fields": "*all", "expand": "renderedFields,changelog"})
+        (
+            "http://proxy.test/rest/api/3/issue/ABC-123",
+            {"fields": "*all", "expand": "renderedFields,changelog"},
+            "proxy.test",
+        )
     ]
     assert (tmp_path / ".guardette" / "jira_issue_response.json").is_file()
 
