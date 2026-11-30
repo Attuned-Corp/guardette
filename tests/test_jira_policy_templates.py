@@ -41,7 +41,21 @@ def test_jira_templates_extended_routes_are_opt_in(render_policy, kind):
     assert MVP_ROUTES[kind] < routes
     assert any(route.endswith("/rest/api/3/search/jql") for route in routes)
     assert any(route.endswith("/rest/agile/1.0/board/{boardId}/issue") for route in routes)
+
+
+def test_jira_basic_auth_extended_routes_include_dev_status(render_policy):
+    _, _, routes = _render(render_policy, "jira_basic_auth", include_extended_routes=True)
+
     assert "GET /rest/dev-status/1.0/issue/detail" in routes
+
+
+def test_jira_oauth2_extended_routes_use_only_oauth2(render_policy):
+    data, _, routes = _render(render_policy, "jira_oauth2", include_extended_routes=True)
+
+    assert {source["auth"] for source in data["sources"]} == {"oauth2_client_credentials:jira"}
+    assert {source["host"] for source in data["sources"]} == {"api.atlassian.com"}
+    assert "GET /ex/jira/{cloudId}/rest/api/3/issue/{issueIdOrKey}/remotelink" in routes
+    assert "GET /ex/jira/{cloudId}/rest/api/3/issuetype" in routes
 
 
 def _presidio_no_entities(request):

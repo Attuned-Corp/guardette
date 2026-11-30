@@ -67,6 +67,22 @@ docker compose up
 
 See `docker-compose.yml` for a complete example with all configuration options.
 
+To publish a Linux AMD64 image to Azure Container Registry from a Mac or Linux,
+generate `.guardette/policy.yml` first, then run:
+
+```bash
+scripts/push_guardette_acr.sh <acr-name> [tag]
+```
+
+Pass the registry name without `.azurecr.io`. The script uses the active Azure CLI
+subscription and requires Docker Buildx plus `AcrPush` rights on the registry. It
+builds and smoke-tests the image locally, pushes `guardette:<tag>`, and verifies the
+remote AMD64 manifest. The tag defaults to `latest`; use a versioned tag to avoid
+replacing `latest`. The generated policy is baked into the image, so anyone who can
+pull the image can read it. Run `scripts/push_guardette_acr.sh --help` for details.
+This does not deploy to Azure Container Apps. There, set the target port to `8000`
+and configure `CLIENT_SECRET` as a runtime secret.
+
 #### Option B: Local
 
 1. **Install dependencies**

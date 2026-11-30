@@ -4,6 +4,7 @@ Covers the gaps left by `test_presidio.py` (which tests `PresidioClient`):
 - action-level `json_paths` batch write-back + both services called in order
 - write-back across JSONPath flavours: recursive `$..`, wildcard `[*]`, filter `[?()]`
 - non-string / empty leaves skipped
+- duplicate strings in a response: one round trip per distinct value
 - ADF reconstruction (§6.6): one `/analyze` per field, one `/anonymize` per node,
   structure preserved, boundary-straddle, no-entity no-op, whitespace-node skip
 
@@ -104,9 +105,7 @@ async def test_json_path_anonymizes_and_calls_both_in_order(action_context, monk
         ),
     ],
 )
-async def test_json_path_write_back_flavours(  # noqa: PLR0917
-    action_context, monkeypatch, data, path, redacted, untouched
-):
+async def test_json_path_write_back_flavours(action_context, monkeypatch, data, path, redacted, untouched):
     calls = []
     # A full-span PERSON for the 2-char values ("Jo"/"Al").
     _patch_shared_client(monkeypatch, _handler([{"entity_type": PERSON, "start": 0, "end": 2, "score": 0.9}], calls))
@@ -136,6 +135,40 @@ async def test_non_string_and_empty_leaves_skip_http(action_context, monkeypatch
 
     assert calls == []
     assert action_context.response.json_data == {"empty": "", "blank": "   ", "num": 123, "nothing": None}
+
+
+@pytest.mark.anyio
+async def test_duplicate_strings_call_presidio_once_per_distinct_value(action_context, monkeypatch):
+    calls = []
+    _patch_shared_client(monkeypatch, _handler([{"entity_type": PERSON, "start": 0, "end": 2, "score": 0.9}], calls))
+    action_context.response.json_data = {
+        "changelog": {
+            "histories": [
+                {"items": [{"fromString": "Jo said", "toString": "Al said"}]},
+                {"items": [{"fromString": "Al said", "toString": "Jo said"}]},
+            ]
+        }
+    }
+
+    await _action(
+        json_paths=["$.changelog.histories[*].items[*].fromString", "$.changelog.histories[*].items[*].toString"]
+    ).response(action_context)
+
+    assert calls.count("/analyze") == 2
+    assert calls.count("/anonymize") == 2
+    items = [i for h in action_context.response.json_data["changelog"]["histories"] for i in h["items"]]
+    assert [(i["fromString"], i["toString"]) for i in items] == [("[REDACTED] said", "[REDACTED] said")] * 2
+
+
+@pytest.mark.anyio
+async def test_duplicate_strings_all_redacted_when_presidio_fails(action_context, monkeypatch):
+    _patch_shared_client(monkeypatch, _presidio_down)
+    action_context.response.json_data = {"a": {"summary": "My name is Jo"}, "b": {"summary": "My name is Jo"}}
+
+    await _action(json_paths=["$..summary"]).response(action_context)
+
+    token = action_context.config.REDACT_TOKEN
+    assert action_context.response.json_data == {"a": {"summary": token}, "b": {"summary": token}}
 
 
 @pytest.mark.anyio

@@ -40,10 +40,21 @@ class PresidioAnonymize(Action):
             async with sem:
                 return await client.anonymize_text(http, text, fail_closed=fail_closed, on_outcome=record)
 
+        # Jira repeats text heavily (e.g. changelog fromString/toString), so each distinct string makes
+        # one round trip through both Presidio services per response and every copy gets that result.
+        pending: dict[str, asyncio.Task[str]] = {}
+
+        def anonymize_once(value):
+            if not isinstance(value, str):
+                return run(value)
+            if value not in pending:
+                pending[value] = asyncio.ensure_future(run(value))
+            return pending[value]
+
         for path in self.json_paths:
 
-            async def batch(values, _run=run):
-                return await asyncio.gather(*(_run(v) for v in values))
+            async def batch(values):
+                return await asyncio.gather(*(anonymize_once(v) for v in values))
 
             await ctx.update_json_path_async(ctx.response.json_data, path, batch)
 
@@ -54,7 +65,7 @@ class PresidioAnonymize(Action):
             logger.debug("presidio_anonymize processed fields", extra={"outcomes": dict(outcomes)})
 
 
-async def _anonymize_adf_fields(ctx, path, client, http, sem, fail_closed, record):  # noqa: PLR0917
+async def _anonymize_adf_fields(ctx, path, client, http, sem, fail_closed, record):
     expr = ctx.get_json_path_expr(path)
     containers = [m.value for m in expr.find(ctx.response.json_data)]
     for container in containers:
