@@ -16,7 +16,7 @@ class _EmailDigestStrategy(Protocol):
         raise NotImplementedError
 
 
-class _LegacySaltedSha256:
+class _SaltedSha256:
     def __init__(self, secret: str):
         self.secret = secret.encode()
 
@@ -43,7 +43,7 @@ def _create_digest_strategy(config: ConfigManager, secret: str) -> _EmailDigestS
     if config.PSEUDONYMIZE_ALGORITHM == "hmac-sha256":
         return _HmacSha256(secret)
     if config.PSEUDONYMIZE_ALGORITHM == "sha256":
-        return _LegacySaltedSha256(secret)
+        return _SaltedSha256(secret)
     raise ConfigurationException(f"Unsupported pseudonymization algorithm: {config.PSEUDONYMIZE_ALGORITHM}")
 
 
