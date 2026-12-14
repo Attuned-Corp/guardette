@@ -1,6 +1,7 @@
 from unittest.mock import patch
 
 import httpx
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -107,9 +108,10 @@ def test_proxied_error(mock_match, mock_transform_request, mock_transform_respon
             "Authorization": test_client_secret,
         },
     )
+    # httpbin.org/status/404 returns an empty body, so the upstream status is passed through as an upstream error.
     assert response.status_code == 404
-    assert response.json()["detail"] == "Not Found"
-    assert PROXY_ERROR_HEADER not in response.headers
+    assert response.json()["error"]["source"] == "upstream"
+    assert response.headers.get(PROXY_ERROR_HEADER) == "upstream"
 
 
 @patch("httpx.AsyncClient.get", side_effect=httpx.TimeoutException("Request timed out"))
@@ -221,6 +223,7 @@ def _get_through_hacker_news_route(upstream_response: httpx.Response):
                 PROXY_HOST_HEADER: "hacker-news.firebaseio.com",
                 "Authorization": test_client_secret,
             },
+            follow_redirects=False,
         )
 
 
@@ -274,6 +277,21 @@ def test_empty_upstream_success_passes_through():
 
     assert response.status_code == 204
     assert response.content == b""
+    assert PROXY_ERROR_HEADER not in response.headers
+
+
+@pytest.mark.parametrize("status_code", [201, 302])
+def test_empty_upstream_success_keeps_headers(status_code):
+    response = _get_through_hacker_news_route(
+        httpx.Response(
+            status_code=status_code,
+            headers={"Location": "https://example.test/item/1", "Connection": "keep-alive"},
+        )
+    )
+
+    assert response.status_code == status_code
+    assert response.content == b""
+    assert response.headers.get("location") == "https://example.test/item/1"
     assert PROXY_ERROR_HEADER not in response.headers
 
 

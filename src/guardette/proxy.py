@@ -54,7 +54,7 @@ STRIP_RESPONSE_HEADERS = {
     "transfer-encoding",
 }
 
-# Only back-off and rate-limit signals are forwarded when an upstream body cannot be redacted.
+# Only back-off and rate-limit signals are forwarded when an upstream error body cannot be redacted.
 NON_JSON_PASSTHROUGH_HEADERS = {
     "retry-after",
     "x-ratelimit-limit",
@@ -335,6 +335,9 @@ class Guardette:
 def _non_json_upstream_response(correlation_id: str, upstream: httpx.Response) -> Response | None:
     """Pass through the status of an upstream response that has no JSON body to redact, never the body itself.
 
+    An empty success keeps the same headers as the normal path (for example ``Location`` on a 201 or 302).
+    An error keeps only the back-off headers, because its body is replaced.
+
     Returns None for responses that should go through the normal redaction path. A successful response
     with a non-JSON body is left to that path, which blocks it.
     """
@@ -348,9 +351,11 @@ def _non_json_upstream_response(correlation_id: str, upstream: httpx.Response) -
         else:
             return None
 
-    headers = {k: v for k, v in upstream.headers.items() if k.lower() in NON_JSON_PASSTHROUGH_HEADERS}
     if upstream.status_code < 400:
+        headers = {k: v for k, v in upstream.headers.items() if k.lower() not in STRIP_RESPONSE_HEADERS}
         return Response(status_code=upstream.status_code, headers=headers)
+
+    headers = {k: v for k, v in upstream.headers.items() if k.lower() in NON_JSON_PASSTHROUGH_HEADERS}
 
     logger.warning(
         "Upstream returned a non-JSON error response",
