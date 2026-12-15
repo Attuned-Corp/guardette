@@ -4,10 +4,57 @@ from collections import Counter
 
 from pydantic import ConfigDict, Field, model_validator
 
-from guardette.actions import Action, ActionContext, action_registry, collect_text_nodes
+from guardette.actions import Action, ActionContext, action_registry
 from guardette.presidio import PresidioClient, get_shared_client
 
 logger = logging.getLogger("guardette")
+
+# ADF attributes that hold free text or addresses rather than identifiers (a mention's `id` is left alone).
+_ADF_NODE_TEXT_ATTRS = {
+    "mention": ("text",),
+    "inlineCard": ("url",),
+    "blockCard": ("url",),
+    "embedCard": ("url",),
+    "media": ("alt",),
+}
+_ADF_MARK_TEXT_ATTRS = {"link": ("href", "title")}
+
+
+def _collect_text_attrs(item, text_attrs_by_type, attr_targets):
+    attrs = item.get("attrs")
+    if isinstance(attrs, dict):
+        for key in text_attrs_by_type.get(item.get("type"), ()):
+            if isinstance(attrs.get(key), str):
+                attr_targets.append((attrs, key))
+
+
+def _walk_adf(node, segments, attr_targets, *, in_content_list=False):
+    """Collect an ADF value's text nodes and text-bearing attributes.
+
+    `segments` gets (text_node, separator) pairs. Adjacent text nodes in the same `content` list are one run
+    of inline text split only by formatting, so they join with no separator; anything else (another block,
+    a hard break, a mention) separates with a newline.
+    `attr_targets` gets (attrs_dict, key) pairs for mention names, link targets, card URLs and media alt text.
+    """
+    if isinstance(node, list):
+        previous_was_text = False
+        for child in node:
+            if isinstance(child, dict) and isinstance(child.get("text"), str):
+                segments.append((child, "" if (in_content_list and previous_was_text) else "\n"))
+                previous_was_text = True
+            else:
+                previous_was_text = False
+            _walk_adf(child, segments, attr_targets, in_content_list=False)
+        return
+    if not isinstance(node, dict):
+        return
+    _collect_text_attrs(node, _ADF_NODE_TEXT_ATTRS, attr_targets)
+    for mark in node.get("marks") or []:
+        if isinstance(mark, dict):
+            _collect_text_attrs(mark, _ADF_MARK_TEXT_ATTRS, attr_targets)
+    content = node.get("content")
+    if isinstance(content, list):
+        _walk_adf(content, segments, attr_targets, in_content_list=True)
 
 
 @action_registry.register("presidio_anonymize")
@@ -67,18 +114,37 @@ async def _anonymize_adf_fields(ctx, path, client, http, sem, fail_closed, recor
     expr = ctx.get_json_path_expr(path)
     containers = [m.value for m in expr.find(ctx.response.json_data)]
     for container in containers:
-        nodes = collect_text_nodes(container)
-        if not nodes:
+        segments, attr_targets = [], []
+        # A bare top-level text node (not inside a content list) is still collected.
+        _walk_adf([container], segments, attr_targets)
+
+        async def anon_attr(attrs, key):
+            value = attrs[key]
+            # Mention names are stored as "@Name"; the "@" stops Presidio recognising the name.
+            prefix = "@" if value.startswith("@") else ""
+            async with sem:
+                anonymized = await client.anonymize_text(
+                    http, value[len(prefix) :], fail_closed=fail_closed, on_outcome=record
+                )
+            attrs[key] = prefix + anonymized
+
+        await asyncio.gather(*(anon_attr(attrs, key) for attrs, key in attr_targets))
+
+        if not segments:
             continue
 
-        # Reconstruct the field's text and record each node's window in the join.
+        # Reconstruct the field's text as it reads, and record each node's window in it.
+        nodes = [node for node, _ in segments]
         parts, spans, cursor = [], [], 0
-        for node in nodes:
+        for index, (node, separator) in enumerate(segments):
+            if index:
+                parts.append(separator)
+                cursor += len(separator)
             text = node["text"]
             spans.append((cursor, cursor + len(text)))
             parts.append(text)
-            cursor += len(text) + 1  # +1 for the single-space separator
-        full = " ".join(parts)
+            cursor += len(text)
+        full = "".join(parts)
 
         try:
             async with sem:

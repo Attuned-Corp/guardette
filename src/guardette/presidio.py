@@ -78,12 +78,17 @@ async def aclose_shared_client() -> None:
     _shared_client = None
 
 
+def _new_health_client(timeout_secs: float) -> httpx.AsyncClient:
+    return httpx.AsyncClient(timeout=timeout_secs)
+
+
 async def presidio_ready(config, *, timeout_secs: float = 2.0) -> bool:
-    http = get_shared_client(config)
-    for name, url in (("analyzer", config.PRESIDIO_ANALYZER_URL), ("anonymizer", config.PRESIDIO_ANONYMIZER_URL)):
-        try:
-            (await http.get(f"{url}/health", timeout=timeout_secs)).raise_for_status()
-        except httpx.HTTPError:
-            logger.warning("presidio %s health check failed", name)
-            return False
+    # Not the shared client: a busy redaction pool would otherwise make a healthy Presidio look unready.
+    async with _new_health_client(timeout_secs) as http:
+        for name, url in (("analyzer", config.PRESIDIO_ANALYZER_URL), ("anonymizer", config.PRESIDIO_ANONYMIZER_URL)):
+            try:
+                (await http.get(f"{url}/health")).raise_for_status()
+            except httpx.HTTPError:
+                logger.warning("presidio %s health check failed", name)
+                return False
     return True

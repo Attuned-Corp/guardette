@@ -41,21 +41,6 @@ class ActionContext:
             match.full_path.update(data, new_value)
 
 
-def collect_text_nodes(node, out=None):
-    """Depth-first collect of ADF-style leaf dicts that carry a string `text`."""
-    if out is None:
-        out = []
-    if isinstance(node, dict):
-        if isinstance(node.get("text"), str):
-            out.append(node)
-        for child in node.get("content", []) or []:
-            collect_text_nodes(child, out)
-    elif isinstance(node, list):
-        for child in node:
-            collect_text_nodes(child, out)
-    return out
-
-
 class Action(BaseModel):
     @classmethod
     def validate_config(cls, config: ConfigManager):

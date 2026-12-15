@@ -33,14 +33,16 @@ def presidio_client(tmp_path):
 
 @pytest.fixture
 def mock_presidio(monkeypatch):
-    """Replace the shared Presidio client; set `status` to the health status both services return."""
+    """Replace the health-check client; set `status` to the health status both services return."""
     state = {"status": 200, "paths": []}
 
     def handler(request):
         state["paths"].append(request.url.path)
         return httpx.Response(state["status"], json={})
 
-    monkeypatch.setattr(presidio, "_shared_client", httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    monkeypatch.setattr(
+        presidio, "_new_health_client", lambda _timeout: httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    )
     return state
 
 
@@ -64,6 +66,13 @@ def test_ready_when_presidio_is_healthy(presidio_client, mock_presidio):
     assert response.status_code == 200
     assert response.json() == {"status": "ready"}
     assert mock_presidio["paths"] == ["/health", "/health"]
+
+
+def test_ready_does_not_use_the_shared_redaction_pool(presidio_client, mock_presidio, monkeypatch):
+    monkeypatch.setattr(presidio, "_shared_client", None)
+
+    assert presidio_client.get("/_guardette/ready").status_code == 200
+    assert presidio._shared_client is None
 
 
 def test_ready_returns_503_when_presidio_is_down(presidio_client, mock_presidio):
