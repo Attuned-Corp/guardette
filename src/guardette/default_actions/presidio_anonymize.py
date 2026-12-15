@@ -9,23 +9,58 @@ from guardette.presidio import PresidioClient, get_shared_client
 
 logger = logging.getLogger("guardette")
 
-# ADF attributes that hold free text or addresses rather than identifiers (a mention's `id` is left alone).
+# ADF attributes that can hold free text, names or addresses (from the ADF JSON schema). Identifiers, colours,
+# layout values and emoji codes are left alone, for example a mention's `id` or an extension's `extensionKey`.
 _ADF_NODE_TEXT_ATTRS = {
     "mention": ("text",),
+    "status": ("text",),
+    "placeholder": ("text",),
+    "expand": ("title",),
+    "nestedExpand": ("title",),
     "inlineCard": ("url",),
     "blockCard": ("url",),
     "embedCard": ("url",),
-    "media": ("alt",),
+    "media": ("alt", "url"),
+    "mediaInline": ("alt", "url"),
+    "extension": ("text",),
+    "bodiedExtension": ("text",),
+    "inlineExtension": ("text",),
 }
-_ADF_MARK_TEXT_ATTRS = {"link": ("href", "title")}
+# Attributes whose value is an arbitrary object (link metadata, extension parameters): every string inside is
+# anonymized, whatever its shape.
+_ADF_NODE_NESTED_ATTRS = {
+    "inlineCard": ("data",),
+    "blockCard": ("data", "datasource"),
+    "extension": ("parameters",),
+    "bodiedExtension": ("parameters",),
+    "inlineExtension": ("parameters",),
+}
+_ADF_MARK_TEXT_ATTRS = {"link": ("href", "title"), "fragment": ("name",)}
 
 
-def _collect_text_attrs(item, text_attrs_by_type, attr_targets):
+def _collect_strings(container, key, attr_targets):
+    value = container[key]
+    if isinstance(value, str):
+        attr_targets.append((container, key))
+    elif isinstance(value, dict):
+        for child_key in value:
+            _collect_strings(value, child_key, attr_targets)
+    elif isinstance(value, list):
+        for index in range(len(value)):
+            _collect_strings(value, index, attr_targets)
+
+
+def _collect_text_attrs(item, text_attrs_by_type, attr_targets, nested_attrs_by_type=None):
     attrs = item.get("attrs")
-    if isinstance(attrs, dict):
-        for key in text_attrs_by_type.get(item.get("type"), ()):
-            if isinstance(attrs.get(key), str):
-                attr_targets.append((attrs, key))
+    if not isinstance(attrs, dict):
+        return
+    item_type = item.get("type")
+    for key in text_attrs_by_type.get(item_type, ()):
+        if isinstance(attrs.get(key), str):
+            attr_targets.append((attrs, key))
+    for key in (nested_attrs_by_type or {}).get(item_type, ()):
+        if key in attrs:
+            _collect_strings(attrs, key, attr_targets)
 
 
 def _walk_adf(node, segments, attr_targets, *, in_content_list=False):
@@ -34,7 +69,7 @@ def _walk_adf(node, segments, attr_targets, *, in_content_list=False):
     `segments` gets (text_node, separator) pairs. Adjacent text nodes in the same `content` list are one run
     of inline text split only by formatting, so they join with no separator; anything else (another block,
     a hard break, a mention) separates with a newline.
-    `attr_targets` gets (attrs_dict, key) pairs for mention names, link targets, card URLs and media alt text.
+    `attr_targets` gets (container, key) pairs for the free-text attributes listed above.
     """
     if isinstance(node, list):
         previous_was_text = False
@@ -48,7 +83,7 @@ def _walk_adf(node, segments, attr_targets, *, in_content_list=False):
         return
     if not isinstance(node, dict):
         return
-    _collect_text_attrs(node, _ADF_NODE_TEXT_ATTRS, attr_targets)
+    _collect_text_attrs(node, _ADF_NODE_TEXT_ATTRS, attr_targets, _ADF_NODE_NESTED_ATTRS)
     for mark in node.get("marks") or []:
         if isinstance(mark, dict):
             _collect_text_attrs(mark, _ADF_MARK_TEXT_ATTRS, attr_targets)

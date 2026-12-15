@@ -384,3 +384,49 @@ async def test_adf_mention_name_is_analyzed_without_the_at_sign(action_context, 
 
     assert analyzed == ["Jane Doe"]
     assert mention["attrs"]["text"] == "@Jane Doe"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("node", "attr"),
+    [
+        ({"type": "status", "attrs": {"text": "Jane's", "color": "blue", "localId": "s1"}}, "text"),
+        ({"type": "placeholder", "attrs": {"text": "Jane's"}}, "text"),
+        ({"type": "mediaInline", "attrs": {"id": "m1", "collection": "c", "alt": "Jane's"}}, "alt"),
+        ({"type": "inlineExtension", "attrs": {"extensionKey": "k", "extensionType": "t", "text": "Jane's"}}, "text"),
+    ],
+)
+async def test_adf_inline_free_text_attributes_are_anonymized(action_context, monkeypatch, node, attr):
+    _patch_shared_client(monkeypatch, _handler([{"entity_type": PERSON, "start": 0, "end": 4, "score": 0.9}], []))
+    identifiers = {k: v for k, v in node["attrs"].items() if k != attr}
+    doc = {"type": "doc", "version": 1, "content": [{"type": "paragraph", "content": [node]}]}
+    action_context.response.json_data = {"fields": {"description": doc}}
+
+    await _action(adf_paths=["$.fields.description"]).response(action_context)
+
+    assert node["attrs"][attr] == "[REDACTED]'s"
+    assert {k: v for k, v in node["attrs"].items() if k != attr} == identifiers
+
+
+@pytest.mark.anyio
+async def test_adf_block_titles_and_nested_attributes_are_anonymized(action_context, monkeypatch):
+    _patch_shared_client(monkeypatch, _handler([{"entity_type": PERSON, "start": 0, "end": 4, "score": 0.9}], []))
+    expand = {"type": "expand", "attrs": {"title": "Jane's notes"}, "content": [{"type": "paragraph"}]}
+    card = {"type": "blockCard", "attrs": {"data": {"@type": "Document", "name": "Jane's doc", "tags": ["Jane"]}}}
+    extension = {
+        "type": "extension",
+        "attrs": {
+            "extensionKey": "toc",
+            "extensionType": "com.example.macro",
+            "parameters": {"macroParams": {"title": {"value": "Jane's page"}}},
+        },
+    }
+    doc = {"type": "doc", "version": 1, "content": [expand, card, extension]}
+    action_context.response.json_data = {"fields": {"description": doc}}
+
+    await _action(adf_paths=["$.fields.description"]).response(action_context)
+
+    assert expand["attrs"]["title"] == "[REDACTED]'s notes"
+    assert card["attrs"]["data"] == {"@type": "[REDACTED]ment", "name": "[REDACTED]'s doc", "tags": ["[REDACTED]"]}
+    assert extension["attrs"]["parameters"] == {"macroParams": {"title": {"value": "[REDACTED]'s page"}}}
+    assert (extension["attrs"]["extensionKey"], extension["attrs"]["extensionType"]) == ("toc", "com.example.macro")
