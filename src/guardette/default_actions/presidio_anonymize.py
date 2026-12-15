@@ -145,13 +145,22 @@ class PresidioAnonymize(Action):
             logger.debug("presidio_anonymize processed fields", extra={"outcomes": dict(outcomes)})
 
 
+def _collect_adf(container):
+    segments, attr_targets = [], []
+    if isinstance(container, list):
+        # The matched value is itself a content list, such as a paragraph's inline nodes.
+        _walk_adf(container, segments, attr_targets, in_content_list=True)
+    else:
+        # Wrapped so that a matched bare text node is still collected.
+        _walk_adf([container], segments, attr_targets)
+    return segments, attr_targets
+
+
 async def _anonymize_adf_fields(ctx, path, client, http, sem, fail_closed, record):
     expr = ctx.get_json_path_expr(path)
     containers = [m.value for m in expr.find(ctx.response.json_data)]
     for container in containers:
-        segments, attr_targets = [], []
-        # A bare top-level text node (not inside a content list) is still collected.
-        _walk_adf([container], segments, attr_targets)
+        segments, attr_targets = _collect_adf(container)
 
         async def anon_attr(attrs, key):
             value = attrs[key]

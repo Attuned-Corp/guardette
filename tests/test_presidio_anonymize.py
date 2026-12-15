@@ -430,3 +430,23 @@ async def test_adf_block_titles_and_nested_attributes_are_anonymized(action_cont
     assert card["attrs"]["data"] == {"@type": "[REDACTED]ment", "name": "[REDACTED]'s doc", "tags": ["[REDACTED]"]}
     assert extension["attrs"]["parameters"] == {"macroParams": {"title": {"value": "[REDACTED]'s page"}}}
     assert (extension["attrs"]["extensionKey"], extension["attrs"]["extensionType"]) == ("toc", "com.example.macro")
+
+
+@pytest.mark.anyio
+async def test_adf_path_to_an_inline_node_list_joins_adjacent_nodes(action_context, monkeypatch):
+    analyzed = []
+    email = "jane.doe@example.com"
+    _patch_shared_client(
+        monkeypatch,
+        _recording_handler([{"entity_type": "EMAIL_ADDRESS", "start": 0, "end": len(email), "score": 1.0}], analyzed),
+    )
+    doc = _adf_doc("jane", ".doe@example.com")
+    action_context.response.json_data = {"fields": {"description": doc}}
+
+    await _action(adf_paths=["$.fields.description.content[0].content"]).response(action_context)
+
+    assert analyzed == [email]
+    assert [n["text"] for n in _nodes(action_context.response.json_data["fields"]["description"])] == [
+        "[REDACTED]",
+        "[REDACTED]",
+    ]
