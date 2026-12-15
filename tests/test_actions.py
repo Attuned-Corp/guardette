@@ -4,6 +4,52 @@ from guardette.actions import action_registry
 
 
 @pytest.mark.anyio
+async def test_nullify_unless_nulls_unlisted_and_keyless_objects(action_context):
+    action = action_registry.get_action_cls("nullify_unless").model_validate(
+        {
+            "json_paths": ["$.items[*]"],
+            "match_key": "fieldId",
+            "allowed": ["status"],
+            "keys": ["fromString", "toString"],
+        }
+    )
+    action_context.response.json_data = {
+        "items": [
+            {"field": "status", "fieldId": "status", "from": "1", "fromString": "To Do", "toString": "Done"},
+            {"field": "summary", "fieldId": "summary", "from": None, "fromString": "old", "toString": "new"},
+            {"field": "Link", "toString": "relates to PROJ-2"},
+            "not an object",
+        ]
+    }
+    await action.response(action_context)
+
+    assert action_context.response.json_data == {
+        "items": [
+            {"field": "status", "fieldId": "status", "from": "1", "fromString": "To Do", "toString": "Done"},
+            {"field": "summary", "fieldId": "summary", "from": None, "fromString": None, "toString": None},
+            {"field": "Link", "toString": None},
+            "not an object",
+        ]
+    }
+
+
+@pytest.mark.anyio
+async def test_keep_list_items_keeps_only_allowed_items(action_context):
+    action = action_registry.get_action_cls("keep_list_items").model_validate(
+        {"json_paths": ["$"], "match_key": "id", "allowed": ["ours"]}
+    )
+    action_context.response.json_data = [
+        {"id": "ours", "name": "a"},
+        {"id": "other", "name": "b"},
+        {"name": "no id"},
+        "x",
+    ]
+    await action.response(action_context)
+
+    assert action_context.response.json_data == [{"id": "ours", "name": "a"}]
+
+
+@pytest.mark.anyio
 async def test_filter_regex(action_context):
     # Test case where regex matches
     action = action_registry.get_action_cls("filter_regex").model_validate(

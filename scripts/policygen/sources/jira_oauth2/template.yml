@@ -1,44 +1,225 @@
+{#- Optional settings. With none set, the routes and redaction match the upstream template, plus the shared
+    secret regex on every issue route.
+
+    use_presidio (default false): run presidio_anonymize on summaries, descriptions, comments, worklogs and
+      changelog text, instead of nulling descriptions and redacting summaries with a simple regex. Needs the
+      Presidio Analyzer and Anonymizer; see PRESIDIO_* in the README. With changelog_text_field_ids set, changelog
+      text is nulled or kept rather than sent to Presidio.
+    include_users_search (default true): expose users/search.
+    include_pr_links (default true): set to false to stop serving PR links. Every issue route then nulls
+      development_field_id (the site's "Development" custom field) and the dev-status source is left out.
+      Span only calls dev-status for issues whose Development field shows something, so it never calls it.
+    cloud_id: the Jira site's cloud ID (case-insensitive; used in lower case). When set, every route matches only that site (any other cloudId gets a
+      404), and accessible-resources returns only that site, without avatarUrl.
+    changelog_text_field_ids: list of field IDs whose changelog text (fromString, toString) is kept, for example
+      ["status", "customfield_10000"]. Every other changelog item has its text nulled, including items with no fieldId.
+      Kept text is not sent to Presidio, so values such as status names stay exact; the secret regex still applies.
+    remove_comments, remove_worklogs: null issue comments or worklogs.
+    remove_sprint_goals, remove_project_descriptions, remove_version_descriptions: null that free text.
+    remove_unused_user_fields: remove accountType, timeZone and locale from user objects, and avatarUrls from every
+      object (users and projects alike: JSONPath can't select only objects that have an accountId).
+    redact_keyword_patterns: organisation-specific keywords added to the secret regex (verbose regex syntax). #}
+{%- set use_presidio = config.use_presidio | default(false) %}
+{%- set include_users_search = config.include_users_search | default(true) %}
+{%- set include_pr_links = config.include_pr_links | default(true) %}
+{%- set development_field_id = config.development_field_id | default("") | string %}
+{%- if not include_pr_links and not (development_field_id.startswith("customfield_") and development_field_id[12:].isdigit()) %}
+{{- raise_error("jira_oauth2: include_pr_links is false, so development_field_id must be the Development field's ID, for example customfield_10000") }}
+{%- endif %}
+{%- set cloud_id = config.cloud_id | default("") | string | lower %}
+{%- if cloud_id and not (cloud_id.split("-") | map("length") | list == [8, 4, 4, 4, 12] and cloud_id.replace("-", "").strip("0123456789abcdefABCDEF") == "") %}
+{{- raise_error("jira_oauth2: cloud_id must be a Jira cloud ID, for example 00000000-0000-0000-0000-000000000000") }}
+{%- endif %}
+{%- set site = cloud_id if cloud_id else "{cloudId}" %}
+{%- set changelog_text_field_ids = config.changelog_text_field_ids | default(none) %}
+{%- if changelog_text_field_ids is not none %}
+{%- if changelog_text_field_ids is string or changelog_text_field_ids is not iterable or changelog_text_field_ids | length == 0 %}
+{{- raise_error("jira_oauth2: changelog_text_field_ids must be a non-empty list of field IDs, for example [\"status\", \"customfield_10000\"]") }}
+{%- endif %}
+{%- for field_id in changelog_text_field_ids %}
+{%- if field_id is not string or not field_id.replace("_", "").isalnum() %}
+{{- raise_error("jira_oauth2: changelog_text_field_ids contains an invalid field ID: " ~ field_id) }}
+{%- endif %}
+{%- endfor %}
+{%- endif %}
+{%- set remove_comments = config.remove_comments | default(false) %}
+{%- set remove_worklogs = config.remove_worklogs | default(false) %}
+{%- set remove_sprint_goals = config.remove_sprint_goals | default(false) %}
+{%- set remove_project_descriptions = config.remove_project_descriptions | default(false) %}
+{%- set remove_version_descriptions = config.remove_version_descriptions | default(false) %}
+{%- set remove_unused_user_fields = config.remove_unused_user_fields | default(false) %}
+{%- macro issue_content_nullify(prefix) %}
+{%- if not include_pr_links %}
+          - $..{{ development_field_id }}
+{%- endif %}
+{%- if remove_comments %}
+          - {{ prefix }}.fields.comment
+          - {{ prefix }}.renderedFields.comment
+{%- endif %}
+{%- if remove_worklogs %}
+          - {{ prefix }}.fields.worklog
+          - {{ prefix }}.renderedFields.worklog
+{%- endif %}
+{%- endmacro %}
+{%- macro changelog_text_rule(items_path) %}
+{%- if changelog_text_field_ids %}
+        - kind: nullify_unless
+          json_paths:
+          - {{ items_path }}
+          match_key: fieldId
+          allowed: {{ changelog_text_field_ids | tojson }}
+          keys:
+          - fromString
+          - toString
+{%- endif %}
+{%- endmacro %}
+{%- macro unused_user_fields_rule() %}
+{%- if remove_unused_user_fields %}
+        - kind: remove
+          json_paths:
+          - $..avatarUrls
+          - $..accountType
+          - $..timeZone
+          - $..locale
+{%- endif %}
+{%- endmacro %}
+{%- macro simple_summary_regex() %}
+        - kind: redact_regex
+          json_paths:
+          - $..summary
+          # redact words 11 chars or longer, words that are numbers and dashes greather than 4 chars, and emails
+          regex_pattern: '\b(\w{11,}|[\d-]{5,}|\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b)\b'
+{%- endmacro %}
 sources:
   - host: api.atlassian.com
     auth: oauth2_client_credentials:jira
     rules:
       # Site discovery and granted-scope check when connecting.
       - route: "GET /oauth/token/accessible-resources"
-      - route: "GET /ex/jira/{cloudId}/rest/api/3/myself"
-      - route: "GET /ex/jira/{cloudId}/rest/api/3/search/jql"
+{%- if cloud_id %}
+        actions:
+        - kind: keep_list_items
+          json_paths:
+          - $
+          match_key: id
+          allowed:
+          - "{{ cloud_id }}"
+        - kind: remove
+          json_paths:
+          - $[*].avatarUrl
+{%- endif %}
+      - route: "GET /ex/jira/{{ site }}/rest/api/3/myself"
+{%- if remove_unused_user_fields %}
+        actions:
+{{- unused_user_fields_rule() }}
+{%- endif %}
+      - route: "GET /ex/jira/{{ site }}/rest/api/3/search/jql"
         actions:
         - kind: nullify
           json_paths:
+{%- if not use_presidio %}
           - $.issues[*].fields.worklog.worklogs[*].comment
           - $.issues[*].renderedFields.worklog.worklogs[*].comment
+{%- endif %}
+          # versionedRepresentations repeats field values as {"1": value}, which the text actions skip.
           - $.issues[*].versionedRepresentations
+{%- if not use_presidio %}
           - $..description
-        - kind: redact_regex
+{%- endif %}
+{{- issue_content_nullify("$.issues[*]") }}
+{{- changelog_text_rule("$.issues[*].changelog.histories[*].items[*]") }}
+{{- unused_user_fields_rule() }}
+{%- if use_presidio %}
+        - kind: presidio_anonymize
           json_paths:
           - $..summary
-          # redact words 11 chars or longer, words that are numbers and dashes greather than 4 chars, and emails
-          regex_pattern: '\b(\w{11,}|[\d-]{5,}|\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b)\b'
-      - route: "GET /ex/jira/{cloudId}/rest/agile/1.0/board"
-      - route: "GET /ex/jira/{cloudId}/rest/agile/1.0/board/{boardId}/issue"
+          - $..description
+          - $.issues[*].fields.comment.comments[*].body
+          - $.issues[*].renderedFields.comment.comments[*].body
+          - $.issues[*].fields.worklog.worklogs[*].comment
+          - $.issues[*].renderedFields.worklog.worklogs[*].comment
+{%- if not changelog_text_field_ids %}
+          - '$.issues[*].changelog.histories[*].items[*].fromString'
+          - '$.issues[*].changelog.histories[*].items[*].toString'
+{%- endif %}
+          adf_paths:
+          - $.issues[*].fields.description
+          - $.issues[*].fields.comment.comments[*].body
+          - $.issues[*].fields.worklog.worklogs[*].comment
+{%- else %}
+{{- simple_summary_regex() }}
+{%- endif %}
+        - kind: redact_regex
+          json_paths:
+          # Every string value, so custom and unseen fields (e.g. Acceptance Criteria) are covered; non-strings are skipped.
+          - $..*
+          # Verbose regex (x flag): whitespace is ignored and `#` starts a comment, so
+          # literal spaces and hashes are escaped (`\ `, `\#`). Reused below via *jira_secret_regex.
+          # Organisation-specific keywords come from "redact_keyword_patterns" (a list of regex
+          # alternatives in the same verbose syntax) in this source's policygen config, never from this file.
+          regex_pattern: &jira_secret_regex |-
+            (?sx)
+            (?:
+                \bgh[pousr]_[A-Za-z0-9_]{20,}\b                                    # GitHub token (ghp_/gho_/ghu_/ghs_/ghr_)
+              | \bgithub_pat_[A-Za-z0-9_]{20,}\b                                  # GitHub fine-grained PAT
+              | \bglpat-[A-Za-z0-9_-]{20,}\b                                      # GitLab PAT
+              | \bxox[baprs]-[A-Za-z0-9-]{20,}\b                                  # Slack token
+              | \b(?:AKIA|ASIA)[0-9A-Z]{16}\b                                     # AWS access key ID
+              | \beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b   # JWT
+              | \bBearer\s+[A-Za-z0-9._~+/=-]{16,}                                # Bearer token
+              | (?:api[_ -]?key|access[_ -]?key|secret[_ -]?key|client[_ -]?secret)
+                \s*[:=]\s*[A-Za-z0-9_./+=:-]{16,}                                 # key/secret assignment
+              | (?<!\d)
+                (?:4\d{3}|5[1-5]\d{2}|2(?:2[2-9]\d|[3-6]\d{2}|7[01]\d|720)|3[47]\d{2}|6(?:011|5\d{2}))
+                [ -]?\d{4}[ -]?\d{4}[ -]?\d{3,4}
+                (?!\d)                                                            # card number (Visa/MC/Amex/Discover)
+              | -----BEGIN\ (?:RSA\ |EC\ |OPENSSH\ |DSA\ )?PRIVATE\ KEY-----
+                .*?
+                -----END\ (?:RSA\ |EC\ |OPENSSH\ |DSA\ )?PRIVATE\ KEY-----       # PEM private key block
+{%- for keyword_pattern in config.redact_keyword_patterns | default([]) %}
+              | {{ keyword_pattern }}
+{%- endfor %}
+            )
+      - route: "GET /ex/jira/{{ site }}/rest/agile/1.0/board"
+      # board/{boardId}/issue is not exposed: Span reads issues through search/jql.
+      - route: "GET /ex/jira/{{ site }}/rest/agile/1.0/board/{boardId}/sprint"
+{%- if remove_sprint_goals %}
         actions:
         - kind: nullify
           json_paths:
-          - $.issues[*].fields.worklog
-          - $.issues[*].renderedFields
-          - $.issues[*].versionedRepresentations
-          - $..summary
+          - $.values[*].goal
+{%- endif %}
+{%- if include_users_search %}
+      - route: "GET /ex/jira/{{ site }}/rest/api/3/users/search"
+{%- if remove_unused_user_fields %}
+        actions:
+{{- unused_user_fields_rule() }}
+{%- endif %}
+{%- endif %}
+      - route: "GET /ex/jira/{{ site }}/rest/api/3/project/search"
+{%- if remove_project_descriptions or remove_unused_user_fields %}
+        actions:
+{%- if remove_project_descriptions %}
+        - kind: nullify
+          json_paths:
           - $..description
-      - route: "GET /ex/jira/{cloudId}/rest/agile/1.0/board/{boardId}/sprint"
-      - route: "GET /ex/jira/{cloudId}/rest/api/3/users/search"
-      - route: "GET /ex/jira/{cloudId}/rest/api/3/project/search"
-      - route: "GET /ex/jira/{cloudId}/rest/api/3/project/{projectKey}/version"
-      - route: "GET /ex/jira/{cloudId}/rest/api/3/field"
-      - route: "GET /ex/jira/{cloudId}/rest/api/3/status"
-      - route: "GET /ex/jira/{cloudId}/rest/api/3/statuscategory"
-      - route: "GET /ex/jira/{cloudId}/rest/api/3/statuscategory/{id}"
+{%- endif %}
+{{- unused_user_fields_rule() }}
+{%- endif %}
+      - route: "GET /ex/jira/{{ site }}/rest/api/3/project/{projectKey}/version"
+{%- if remove_version_descriptions %}
+        actions:
+        - kind: nullify
+          json_paths:
+          - $..description
+{%- endif %}
+      - route: "GET /ex/jira/{{ site }}/rest/api/3/field"
+      - route: "GET /ex/jira/{{ site }}/rest/api/3/status"
+      # statuscategory/{id} is not exposed: Span uses only the statuscategory list.
+      - route: "GET /ex/jira/{{ site }}/rest/api/3/statuscategory"
       # Fallback for issues returned without their project; requested with fields=project.
       # Numeric ids only, so sibling endpoints such as issue/picker stay blocked.
-      - route: "GET /ex/jira/{cloudId}/rest/api/3/issue/{issueId:int}"
+      - route: "GET /ex/jira/{{ site }}/rest/api/3/issue/{issueId:int}"
         actions:
         - kind: nullify
           json_paths:
@@ -48,11 +229,22 @@ sources:
           - $.renderedFields
           - $.versionedRepresentations
           - $..description
-        - kind: redact_regex
+{%- if not include_pr_links %}
+          - $..{{ development_field_id }}
+{%- endif %}
+{{- unused_user_fields_rule() }}
+{%- if use_presidio %}
+        - kind: presidio_anonymize
           json_paths:
           - $..summary
-          regex_pattern: '\b(\w{11,}|[\d-]{5,}|\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b)\b'
-      - route: "GET /ex/jira/{cloudId}/rest/api/3/issue/{issueIdOrKey}/changelog"
+{%- else %}
+{{- simple_summary_regex() }}
+{%- endif %}
+        - kind: redact_regex
+          json_paths:
+          - $..*
+          regex_pattern: *jira_secret_regex
+      - route: "GET /ex/jira/{{ site }}/rest/api/3/issue/{issueIdOrKey}/changelog"
         actions:
         - kind: nullify
           json_paths:
@@ -60,11 +252,31 @@ sources:
           - $.values[*].items[?(@.field == "summary")].toString
           - $.values[*].items[?(@.field == "description")].fromString
           - $.values[*].items[?(@.field == "description")].toString
-      - route: "GET /ex/jira/{cloudId}/rest/api/3/issue/{issueIdOrKey}/remotelink"
-      - route: "GET /ex/jira/{cloudId}/rest/api/3/issuetype"
+{{- changelog_text_rule("$.values[*].items[*]") }}
+{{- unused_user_fields_rule() }}
+{%- if use_presidio and not changelog_text_field_ids %}
+        - kind: presidio_anonymize
+          json_paths:
+          - '$.values[*].items[*].fromString'
+          - '$.values[*].items[*].toString'
+{%- endif %}
+        - kind: redact_regex
+          json_paths:
+          - $..*
+          regex_pattern: *jira_secret_regex
+      # Link titles and URLs are free text, so scan them for secrets.
+      - route: "GET /ex/jira/{{ site }}/rest/api/3/issue/{issueIdOrKey}/remotelink"
+        actions:
+        - kind: redact_regex
+          json_paths:
+          - $..*
+          regex_pattern: *jira_secret_regex
+      - route: "GET /ex/jira/{{ site }}/rest/api/3/issuetype"
+{%- if include_pr_links %}
   - host: {{ config.jira_domain }}
     auth: basic_auth:jira
     rules:
       # Only available on the tenant domain, even with an OAuth2 service account -
       # not exposed through the api.atlassian.com gateway.
       - route: "GET /rest/dev-status/1.0/issue/detail"
+{%- endif %}

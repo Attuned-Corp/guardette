@@ -104,6 +104,21 @@ curl -H "Authorization: secret" -H "X-Guardette-Host: hacker-news.firebaseio.com
 | `SECRET_MANAGER_CACHE_TTL_SECS` | No | `120` | Secret cache TTL in seconds |
 | `PSEUDONYMIZE_SALT` | No | `""` | Salt for email pseudonymization |
 | `PSEUDONYMIZE_EMAIL_DOMAINS_ALLOWLIST` | No | `""` | Comma-separated domain allowlist |
+| `PRESIDIO_ANALYZER_URL` | No | `http://localhost:5002` | Presidio Analyzer base URL. Used only by the `presidio_anonymize` action |
+| `PRESIDIO_ANONYMIZER_URL` | No | `http://localhost:5001` | Presidio Anonymizer base URL |
+| `PRESIDIO_LANGUAGE` | No | `en` | Language passed to the analyzer |
+| `PRESIDIO_SCORE_THRESHOLD` | No | `0.5` | Minimum analyzer score, between `0` and `1`, for an entity to be redacted |
+| `PRESIDIO_TIMEOUT_SECS` | No | `10` | Timeout for each Presidio request |
+| `PRESIDIO_FAIL_MODE` | No | `closed` | `closed` replaces text with `[REDACTED]` when Presidio fails; `open` returns it unredacted |
+| `PRESIDIO_PLACEHOLDER` | No | `token` | `token` replaces entities with `[REDACTED]`; `entity` uses Presidio's `<ENTITY_TYPE>` |
+| `PRESIDIO_IGNORE_ENTITIES` | No | `""` | Comma-separated entity types not to redact, for example `PERSON,URL` |
+| `PRESIDIO_MAX_CONCURRENCY` | No | `8` | Maximum concurrent Presidio requests per Guardette process |
+
+### Presidio redaction
+
+The `presidio_anonymize` action sends free text to [Microsoft Presidio](https://microsoft.github.io/presidio/) and replaces the personal data it detects. It takes `json_paths` for plain strings and `adf_paths` for Atlassian Document Format values, whose text nodes are redacted in place. Guardette does not include Presidio: run the Analyzer and Anonymizer yourself, for example the `ghcr.io/data-privacy-stack/presidio-analyzer` and `ghcr.io/data-privacy-stack/presidio-anonymizer` images, both listening on port `3000`, and set `PRESIDIO_ANALYZER_URL` and `PRESIDIO_ANONYMIZER_URL`.
+
+Presidio is only called by policies that use `presidio_anonymize`. When they do, `GET /_guardette/ready` returns `503` while either service is unavailable; `GET /_guardette/health` does not check Presidio. With the default `PRESIDIO_FAIL_MODE=closed`, a Presidio failure never returns the original text.
 
 ## Deploying to AWS Lambda
 
@@ -240,6 +255,43 @@ Here's an example of a policy template for a Google Workspace Calendar source:
             - "$.items[*].description"
           regex_pattern: '\b(https:\/\/[^.]+\.greenhouse\.io\/[^\s]+|https://[^.]+\.ashbyhq\.com\/[^\s]+)\b'
           delimiter: " "
+```
+
+#### Jira OAuth 2.0 template options
+
+The `jira_oauth2` source supports these optional settings in its `config` block. With none set, it generates the standard routes and redaction. The template does not expose `board/{boardId}/issue` or `statuscategory/{id}`, and scans the search, issue, changelog and remote-link responses for secret patterns such as tokens, keys and card numbers.
+
+| Setting | Default | Effect |
+|---|---|---|
+| `jira_domain` | Required | Site domain, used for the `dev-status` route |
+| `use_presidio` | `false` | Redact summaries, descriptions, comments, worklogs and changelog text with `presidio_anonymize`, instead of nulling descriptions. Needs Presidio (see above). With `changelog_text_field_ids` set, changelog text is nulled or kept instead |
+| `include_users_search` | `true` | Expose `users/search` |
+| `include_pr_links` | `true` | Set to `false` to drop the `dev-status` route and null the Development field on every issue route. Requires `development_field_id` |
+| `development_field_id` | | The site's Development custom field, for example `customfield_10000` |
+| `cloud_id` | | Allow only this Jira site: routes match this cloud ID only, and `accessible-resources` lists only this site. Case-insensitive |
+| `changelog_text_field_ids` | | Keep changelog `fromString` and `toString` only for these field IDs, for example `["status", "customfield_10016"]`. Every other item's text is nulled, including items without a `fieldId`. Kept text isn't sent to Presidio, so values such as status names stay exact; the secret scan still applies |
+| `remove_comments`, `remove_worklogs` | `false` | Null issue comments or worklogs |
+| `remove_sprint_goals`, `remove_project_descriptions`, `remove_version_descriptions` | `false` | Null that free text |
+| `remove_unused_user_fields` | `false` | Remove `accountType`, `timeZone` and `locale` from user objects, and `avatarUrls` from every object, including projects |
+| `redact_keyword_patterns` | `[]` | Extra regex alternatives, such as organisation names, added to the secret-pattern scan |
+
+Example:
+
+```json
+{
+  "sources": [
+    {
+      "kind": "jira_oauth2",
+      "config": {
+        "jira_domain": "example.atlassian.net",
+        "use_presidio": true,
+        "cloud_id": "00000000-0000-0000-0000-000000000000",
+        "changelog_text_field_ids": ["status", "customfield_10016"],
+        "remove_comments": true
+      }
+    }
+  ]
+}
 ```
 
 ## Development Setup
