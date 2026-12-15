@@ -354,3 +354,26 @@ async def test_cloud_id_pins_routes_and_filters_sites(render_policy, action_cont
 def test_rejects_invalid_cloud_id(render_policy, cloud_id):
     with pytest.raises(ValueError, match="cloud_id"):
         render_policy("jira_oauth2", jira_domain=JIRA_DOMAIN, cloud_id=cloud_id)
+
+
+def test_cloud_id_is_used_in_lower_case(render_policy):
+    lower = "abcdef12-3456-7890-abcd-ef1234567890"
+    data, policy, _ = _render(render_policy, cloud_id=lower.upper())
+
+    assert _matches(policy, f"/ex/jira/{lower}/rest/api/3/myself")
+    assert _rule(data, "/oauth/token/accessible-resources")["actions"][0]["allowed"] == [lower]
+
+
+@pytest.mark.parametrize(("changelog_text_field_ids", "sent_to_presidio"), [(None, True), (["status"], False)])
+def test_use_presidio_covers_the_changelog_route_unless_text_is_allowlisted(
+    render_policy, changelog_text_field_ids, sent_to_presidio
+):
+    config = {"use_presidio": True}
+    if changelog_text_field_ids:
+        config["changelog_text_field_ids"] = changelog_text_field_ids
+    data, _, _ = _render(render_policy, **config)
+
+    for route in ("/issue/{issueIdOrKey}/changelog", "/search/jql"):
+        presidio = [a for a in _rule(data, route)["actions"] if a["kind"] == "presidio_anonymize"]
+        changelog_paths = [p for a in presidio for p in a.get("json_paths", []) if "String" in p]
+        assert bool(changelog_paths) is sent_to_presidio, route

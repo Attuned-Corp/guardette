@@ -264,15 +264,15 @@ The `jira_oauth2` source supports these optional settings in its `config` block.
 | Setting | Default | Effect |
 |---|---|---|
 | `jira_domain` | Required | Site domain, used for the `dev-status` route |
-| `use_presidio` | `false` | Redact summaries, descriptions, comments, worklogs and changelog text with `presidio_anonymize`, instead of nulling descriptions. Needs Presidio (see above) |
+| `use_presidio` | `false` | Redact summaries, descriptions, comments, worklogs and changelog text with `presidio_anonymize`, instead of nulling descriptions. Needs Presidio (see above). With `changelog_text_field_ids` set, changelog text is nulled or kept instead |
 | `include_users_search` | `true` | Expose `users/search` |
 | `include_pr_links` | `true` | Set to `false` to drop the `dev-status` route and null the Development field on every issue route. Requires `development_field_id` |
 | `development_field_id` | | The site's Development custom field, for example `customfield_10000` |
-| `cloud_id` | | Allow only this Jira site: routes match this cloud ID only, and `accessible-resources` lists only this site |
-| `changelog_text_field_ids` | | Keep changelog `fromString` and `toString` only for these field IDs, for example `["status", "customfield_10016"]`. Every other item's text is nulled, including items without a `fieldId` |
+| `cloud_id` | | Allow only this Jira site: routes match this cloud ID only, and `accessible-resources` lists only this site. Case-insensitive |
+| `changelog_text_field_ids` | | Keep changelog `fromString` and `toString` only for these field IDs, for example `["status", "customfield_10016"]`. Every other item's text is nulled, including items without a `fieldId`. Kept text isn't sent to Presidio, so values such as status names stay exact; the secret scan still applies |
 | `remove_comments`, `remove_worklogs` | `false` | Null issue comments or worklogs |
 | `remove_sprint_goals`, `remove_project_descriptions`, `remove_version_descriptions` | `false` | Null that free text |
-| `remove_unused_user_fields` | `false` | Remove `avatarUrls`, `accountType`, `timeZone` and `locale` from user objects |
+| `remove_unused_user_fields` | `false` | Remove `accountType`, `timeZone` and `locale` from user objects, and `avatarUrls` from every object, including projects |
 | `redact_keyword_patterns` | `[]` | Extra regex alternatives, such as organisation names, added to the secret-pattern scan |
 
 Example:

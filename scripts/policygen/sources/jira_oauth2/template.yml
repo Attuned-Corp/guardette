@@ -3,18 +3,21 @@
 
     use_presidio (default false): run presidio_anonymize on summaries, descriptions, comments, worklogs and
       changelog text, instead of nulling descriptions and redacting summaries with a simple regex. Needs the
-      Presidio Analyzer and Anonymizer; see PRESIDIO_* in the README.
+      Presidio Analyzer and Anonymizer; see PRESIDIO_* in the README. With changelog_text_field_ids set, changelog
+      text is nulled or kept rather than sent to Presidio.
     include_users_search (default true): expose users/search.
     include_pr_links (default true): set to false to stop serving PR links. Every issue route then nulls
       development_field_id (the site's "Development" custom field) and the dev-status source is left out.
       Span only calls dev-status for issues whose Development field shows something, so it never calls it.
-    cloud_id: the Jira site's cloud ID. When set, every route matches only that site (any other cloudId gets a
+    cloud_id: the Jira site's cloud ID (case-insensitive; used in lower case). When set, every route matches only that site (any other cloudId gets a
       404), and accessible-resources returns only that site, without avatarUrl.
     changelog_text_field_ids: list of field IDs whose changelog text (fromString, toString) is kept, for example
       ["status", "customfield_10000"]. Every other changelog item has its text nulled, including items with no fieldId.
+      Kept text is not sent to Presidio, so values such as status names stay exact; the secret regex still applies.
     remove_comments, remove_worklogs: null issue comments or worklogs.
     remove_sprint_goals, remove_project_descriptions, remove_version_descriptions: null that free text.
-    remove_unused_user_fields: remove avatarUrls, accountType, timeZone and locale wherever they appear.
+    remove_unused_user_fields: remove accountType, timeZone and locale from user objects, and avatarUrls from every
+      object (users and projects alike: JSONPath can't select only objects that have an accountId).
     redact_keyword_patterns: organisation-specific keywords added to the secret regex (verbose regex syntax). #}
 {%- set use_presidio = config.use_presidio | default(false) %}
 {%- set include_users_search = config.include_users_search | default(true) %}
@@ -23,7 +26,7 @@
 {%- if not include_pr_links and not (development_field_id.startswith("customfield_") and development_field_id[12:].isdigit()) %}
 {{- raise_error("jira_oauth2: include_pr_links is false, so development_field_id must be the Development field's ID, for example customfield_10000") }}
 {%- endif %}
-{%- set cloud_id = config.cloud_id | default("") | string %}
+{%- set cloud_id = config.cloud_id | default("") | string | lower %}
 {%- if cloud_id and not (cloud_id.split("-") | map("length") | list == [8, 4, 4, 4, 12] and cloud_id.replace("-", "").strip("0123456789abcdefABCDEF") == "") %}
 {{- raise_error("jira_oauth2: cloud_id must be a Jira cloud ID, for example 00000000-0000-0000-0000-000000000000") }}
 {%- endif %}
@@ -251,6 +254,12 @@ sources:
           - $.values[*].items[?(@.field == "description")].toString
 {{- changelog_text_rule("$.values[*].items[*]") }}
 {{- unused_user_fields_rule() }}
+{%- if use_presidio and not changelog_text_field_ids %}
+        - kind: presidio_anonymize
+          json_paths:
+          - '$.values[*].items[*].fromString'
+          - '$.values[*].items[*].toString'
+{%- endif %}
         - kind: redact_regex
           json_paths:
           - $..*
