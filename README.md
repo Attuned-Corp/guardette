@@ -257,6 +257,43 @@ Here's an example of a policy template for a Google Workspace Calendar source:
           delimiter: " "
 ```
 
+#### Jira OAuth 2.0 template options
+
+The `jira_oauth2` source supports these optional settings in its `config` block. With none set, it generates the standard routes and redaction. The template does not expose `board/{boardId}/issue` or `statuscategory/{id}`, and scans the search, issue, changelog and remote-link responses for secret patterns such as tokens, keys and card numbers.
+
+| Setting | Default | Effect |
+|---|---|---|
+| `jira_domain` | Required | Site domain, used for the `dev-status` route |
+| `use_presidio` | `false` | Redact summaries, descriptions, comments, worklogs and changelog text with `presidio_anonymize`, instead of nulling descriptions. Needs Presidio (see above) |
+| `include_users_search` | `true` | Expose `users/search` |
+| `include_pr_links` | `true` | Set to `false` to drop the `dev-status` route and null the Development field on every issue route. Requires `development_field_id` |
+| `development_field_id` | | The site's Development custom field, for example `customfield_10000` |
+| `cloud_id` | | Allow only this Jira site: routes match this cloud ID only, and `accessible-resources` lists only this site |
+| `changelog_text_field_ids` | | Keep changelog `fromString` and `toString` only for these field IDs, for example `["status", "customfield_10016"]`. Every other item's text is nulled, including items without a `fieldId` |
+| `remove_comments`, `remove_worklogs` | `false` | Null issue comments or worklogs |
+| `remove_sprint_goals`, `remove_project_descriptions`, `remove_version_descriptions` | `false` | Null that free text |
+| `remove_unused_user_fields` | `false` | Remove `avatarUrls`, `accountType`, `timeZone` and `locale` from user objects |
+| `redact_keyword_patterns` | `[]` | Extra regex alternatives, such as organisation names, added to the secret-pattern scan |
+
+Example:
+
+```json
+{
+  "sources": [
+    {
+      "kind": "jira_oauth2",
+      "config": {
+        "jira_domain": "example.atlassian.net",
+        "use_presidio": true,
+        "cloud_id": "00000000-0000-0000-0000-000000000000",
+        "changelog_text_field_ids": ["status", "customfield_10016"],
+        "remove_comments": true
+      }
+    }
+  ]
+}
+```
+
 ## Development Setup
 ```
 brew install pre-commit
