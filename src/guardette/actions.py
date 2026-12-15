@@ -31,6 +31,15 @@ class ActionContext:
         expr = self.get_json_path_expr(path)
         expr.filter(filter_fn, data)
 
+    async def update_json_path_async(self, data, path, async_updater):
+        expr = self.get_json_path_expr(path)
+        matches = expr.find(data)
+        if not matches:
+            return
+        new_values = await async_updater([m.value for m in matches])
+        for match, new_value in zip(matches, new_values, strict=True):
+            match.full_path.update(data, new_value)
+
 
 class Action(BaseModel):
     @classmethod

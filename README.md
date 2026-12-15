@@ -104,6 +104,21 @@ curl -H "Authorization: secret" -H "X-Guardette-Host: hacker-news.firebaseio.com
 | `SECRET_MANAGER_CACHE_TTL_SECS` | No | `120` | Secret cache TTL in seconds |
 | `PSEUDONYMIZE_SALT` | No | `""` | Salt for email pseudonymization |
 | `PSEUDONYMIZE_EMAIL_DOMAINS_ALLOWLIST` | No | `""` | Comma-separated domain allowlist |
+| `PRESIDIO_ANALYZER_URL` | No | `http://localhost:5002` | Presidio Analyzer base URL. Used only by the `presidio_anonymize` action |
+| `PRESIDIO_ANONYMIZER_URL` | No | `http://localhost:5001` | Presidio Anonymizer base URL |
+| `PRESIDIO_LANGUAGE` | No | `en` | Language passed to the analyzer |
+| `PRESIDIO_SCORE_THRESHOLD` | No | `0.5` | Minimum analyzer score, between `0` and `1`, for an entity to be redacted |
+| `PRESIDIO_TIMEOUT_SECS` | No | `10` | Timeout for each Presidio request |
+| `PRESIDIO_FAIL_MODE` | No | `closed` | `closed` replaces text with `[REDACTED]` when Presidio fails; `open` returns it unredacted |
+| `PRESIDIO_PLACEHOLDER` | No | `token` | `token` replaces entities with `[REDACTED]`; `entity` uses Presidio's `<ENTITY_TYPE>` |
+| `PRESIDIO_IGNORE_ENTITIES` | No | `""` | Comma-separated entity types not to redact, for example `PERSON,URL` |
+| `PRESIDIO_MAX_CONCURRENCY` | No | `8` | Maximum concurrent Presidio requests per Guardette process |
+
+### Presidio redaction
+
+The `presidio_anonymize` action sends free text to [Microsoft Presidio](https://microsoft.github.io/presidio/) and replaces the personal data it detects. It takes `json_paths` for plain strings and `adf_paths` for Atlassian Document Format values, whose text nodes are redacted in place. Guardette does not include Presidio: run the Analyzer and Anonymizer yourself, for example the `ghcr.io/data-privacy-stack/presidio-analyzer` and `ghcr.io/data-privacy-stack/presidio-anonymizer` images, both listening on port `3000`, and set `PRESIDIO_ANALYZER_URL` and `PRESIDIO_ANONYMIZER_URL`.
+
+Presidio is only called by policies that use `presidio_anonymize`. When they do, `GET /_guardette/ready` returns `503` while either service is unavailable; `GET /_guardette/health` does not check Presidio. With the default `PRESIDIO_FAIL_MODE=closed`, a Presidio failure never returns the original text.
 
 ## Deploying to AWS Lambda
 

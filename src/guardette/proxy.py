@@ -3,6 +3,7 @@ import json
 import logging
 import time
 import uuid
+from contextlib import asynccontextmanager
 from secrets import compare_digest
 
 import httpx
@@ -27,6 +28,7 @@ from guardette.exceptions import (
 from guardette.logging import setup_logging
 from guardette.matching import Matcher, SourceMatcherResult
 from guardette.policy import Policy
+from guardette.presidio import aclose_shared_client, presidio_ready
 from guardette.secrets import (
     AwsSecretsManager,
     ConfigSecretsManager,
@@ -297,12 +299,41 @@ class Guardette:
     def auth_handler(self, *args, **kwargs):
         return self.auth.register(*args, **kwargs)
 
+    def _policy_uses_presidio(self) -> bool:
+        return any(
+            action.__class__.__name__ == "PresidioAnonymize"
+            for source in self.policy.sources
+            for rule in source.rules
+            for action in rule.actions
+        )
+
     def to_fastapi(self, app: FastAPI):
+        inner_lifespan = app.router.lifespan_context
+
+        @asynccontextmanager
+        async def lifespan(app_):
+            async with inner_lifespan(app_) as state:
+                yield state
+            await aclose_shared_client()
+
+        app.router.lifespan_context = lifespan
+
+        # Registered before the catch-all so they are never proxied upstream; no client secret needed.
+        app.api_route("/_guardette/health", methods=["GET"])(self._health_route)
+        app.api_route("/_guardette/ready", methods=["GET"])(self._ready_route)
         app.api_route("/_guardette/meta", methods=["GET"])(self._meta_route)
         app.api_route(
             "/{path:path}",
             methods=["GET", "POST", "PUT", "DELETE", "HEAD", "OPTIONS", "PATCH"],
         )(self._proxy_route)
+
+    async def _health_route(self):
+        return JSONResponse(content={"status": "ok"}, status_code=200)
+
+    async def _ready_route(self):
+        if self._policy_uses_presidio() and not await presidio_ready(self.config):
+            return JSONResponse(content={"status": "unavailable", "reason": "presidio"}, status_code=503)
+        return JSONResponse(content={"status": "ready"}, status_code=200)
 
 
 class ProxyTransformer:
