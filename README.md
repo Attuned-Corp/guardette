@@ -100,7 +100,8 @@ curl -H "Authorization: secret" -H "X-Guardette-Host: hacker-news.firebaseio.com
 | `CLIENT_SECRET` | Yes | - | Secret for authenticating requests to Guardette |
 | `GUARDETTE_POLICY_PATH` | Yes | `/app/config/policy.yml` (Docker) / `.guardette/policy.yml` (local via `.env`) | Path to policy YAML file |
 | `SECRET_MANAGER` | No | `default` | Secret manager backend (`default` or `aws_secret_manager`) |
-| `PROXY_CLIENT_TIMEOUT_SECS` | No | `60` | Proxy request timeout in seconds |
+| `PROXY_CLIENT_TIMEOUT_SECS` | No | `60` | Upstream request timeout in seconds. A timeout returns `504`; other upstream request errors, such as a failed connection, return `502` |
+| `GUARDETTE_META_ENABLED` | No | `true` | `GET /_guardette/meta` returns the Guardette version and the whole policy to callers with the client secret. Set to `false`, `0`, `no` or `off` to disable it, for example on hosted deployments; requests with the client secret then get `404` |
 | `SECRET_MANAGER_CACHE_TTL_SECS` | No | `120` | Secret cache TTL in seconds |
 | `PSEUDONYMIZE_SALT` | No | `""` | Salt for email pseudonymization |
 | `PSEUDONYMIZE_EMAIL_DOMAINS_ALLOWLIST` | No | `""` | Comma-separated domain allowlist |
